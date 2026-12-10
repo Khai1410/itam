@@ -1,6 +1,7 @@
 const express = require('express');
 const db = require('../db');
 const { requireAuth, requireAdmin } = require('../middleware/auth');
+const { entraSyncConfigured, syncEmployeesFromEntra } = require('../lib/entraSync');
 
 const router = express.Router();
 
@@ -52,6 +53,14 @@ router.put('/:id', requireAuth, requireAdmin, async (req, res) => {
   const payload = pickWritable(req.body || {});
   const [employee] = await db('employees').where({ id: req.params.id }).update(payload).returning('*');
   if (!employee) return res.status(404).json({ error: 'Employee not found' });
+
+  // Assets keep their own copy of the employee's name for display/search —
+  // the real link is assigned_employee_id, so renaming someone here is safe;
+  // just keep that display copy in sync on their already-assigned devices.
+  if ('name' in payload) {
+    await db('assets').where({ assigned_employee_id: employee.id }).update({ employee_name: employee.name });
+  }
+
   res.json(employee);
 });
 
@@ -69,6 +78,19 @@ router.post('/bulk-delete', requireAuth, requireAdmin, async (req, res) => {
   res.json({ deleted });
 });
 
+router.post('/sync', requireAuth, requireAdmin, async (req, res) => {
+  if (!entraSyncConfigured()) {
+    return res.status(400).json({ error: 'Azure app credentials are not configured' });
+  }
+  try {
+    const result = await syncEmployeesFromEntra();
+    res.json(result);
+  } catch (err) {
+    console.error('Entra ID employee sync failed:', err);
+    res.status(502).json({ error: err.message || 'Entra ID sync failed' });
+  }
+});
+
 // Self-service for SSO sign-ins: the logged-in account's own employee record +
 // their own assigned assets, nothing else — matched by username (SSO users'
 // username is their email) against employees.account. Declared before
@@ -79,8 +101,11 @@ router.get('/me/assets', requireAuth, async (req, res) => {
     .first();
   if (!employee) return res.status(404).json({ error: 'No employee record is linked to this account' });
 
+  // assigned_employee_id is the real, rename-proof link; employee_name/employee_id
+  // are kept as a fallback for any asset that predates the backfill.
   const assets = await db('assets')
-    .where({ employee_name: employee.name })
+    .where({ assigned_employee_id: employee.id })
+    .orWhere({ employee_name: employee.name })
     .orWhere({ employee_id: employee.account })
     .orderBy('device_name');
 
@@ -92,14 +117,15 @@ router.get('/:id/assets', requireAuth, async (req, res) => {
   if (!employee) return res.status(404).json({ error: 'Employee not found' });
 
   const assets = await db('assets')
-    .where({ employee_name: employee.name })
+    .where({ assigned_employee_id: employee.id })
+    .orWhere({ employee_name: employee.name })
     .orWhere({ employee_id: employee.account })
     .orderBy('device_name');
 
   const history = await db('asset_assignment_history as h')
     .join('assets as a', 'a.id', 'h.asset_id')
     .where((builder) => {
-      builder.where('h.employee_name', employee.name);
+      builder.where('h.employee_ref_id', employee.id).orWhere('h.employee_name', employee.name);
       if (employee.account) builder.orWhere('h.employee_account', employee.account);
     })
     .select(

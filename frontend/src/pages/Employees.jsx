@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Table, Input, Button, Modal, Form, Select, Space, message, DatePicker, Dropdown } from 'antd';
-import { PlusOutlined, EditOutlined, DeleteOutlined } from '@ant-design/icons';
+import { PlusOutlined, EditOutlined, DeleteOutlined, SyncOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import client from '../api/client';
 import { useAuth } from '../auth.jsx';
@@ -29,6 +29,27 @@ export default function Employees() {
   const [contextMenu, setContextMenu] = useState(null); // { record, x, y }
   const [selectedRowKeys, setSelectedRowKeys] = useState([]);
   const [managerOptions, setManagerOptions] = useState([]);
+  const [syncing, setSyncing] = useState(false);
+  const [filters, setFilters] = useState({});
+
+  const lineManagerOptions = useMemo(() => {
+    const names = new Set(rows.map((r) => r.line_manager).filter(Boolean));
+    return [...names].sort().map((v) => ({ value: v, label: v }));
+  }, [rows]);
+
+  const filteredRows = useMemo(
+    () =>
+      rows.filter(
+        (r) =>
+          (!filters.status?.length || filters.status.includes(r.status)) &&
+          (!filters.location?.length || filters.location.includes(r.location)) &&
+          (!filters.businessUnit?.length || filters.businessUnit.includes(r.business_unit)) &&
+          (!filters.jobFamily?.length || filters.jobFamily.includes(r.job_family)) &&
+          (!filters.project?.length || filters.project.includes(r.project)) &&
+          (!filters.lineManager?.length || filters.lineManager.includes(r.line_manager))
+      ),
+    [rows, filters]
+  );
 
   useEffect(() => {
     client.get('/employees').then((res) =>
@@ -134,8 +155,25 @@ export default function Employees() {
     });
   };
 
+  const handleSync = async () => {
+    setSyncing(true);
+    try {
+      const { data } = await client.post('/employees/sync');
+      message.success(
+        `Synced from Entra ID — ${data.created} new, ${data.updated} updated` +
+          (data.markedInactive ? `, ${data.markedInactive} marked Inactive` : '') +
+          (data.deleted ? `, ${data.deleted} removed (no assets left)` : '')
+      );
+      fetchData();
+    } catch (err) {
+      message.error(err.response?.data?.error || 'Sync failed');
+    } finally {
+      setSyncing(false);
+    }
+  };
+
   const selectAllInactive = () => {
-    const inactiveIds = rows.filter((r) => r.status === 'Inactive').map((r) => r.id);
+    const inactiveIds = filteredRows.filter((r) => r.status === 'Inactive').map((r) => r.id);
     setSelectedRowKeys(inactiveIds);
   };
 
@@ -192,7 +230,7 @@ export default function Employees() {
     <div>
       <div className="toolbar">
         <div style={{ color: 'var(--text-secondary)', fontSize: 13.5 }}>
-          {rows.length.toLocaleString('en-US')} employees
+          {filteredRows.length.toLocaleString('en-US')} employees
           {selectedRowKeys.length > 0 ? ` — ${selectedRowKeys.length} selected` : ''}
         </div>
         {isAdmin && (
@@ -202,6 +240,9 @@ export default function Employees() {
                 Delete Selected ({selectedRowKeys.length})
               </Button>
             )}
+            <Button icon={<SyncOutlined />} loading={syncing} onClick={handleSync}>
+              Sync from Entra ID
+            </Button>
             <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
               Add Employee (Onboard)
             </Button>
@@ -216,6 +257,71 @@ export default function Employees() {
           style={{ width: 280 }}
           onSearch={fetchData}
         />
+        <Select
+          mode="multiple"
+          maxTagCount="responsive"
+          placeholder="Status"
+          allowClear
+          style={{ width: 150 }}
+          value={filters.status}
+          options={[
+            { value: 'Active', label: 'Active' },
+            { value: 'Inactive', label: 'Inactive' },
+          ]}
+          onChange={(status) => setFilters((f) => ({ ...f, status }))}
+        />
+        <Select
+          mode="multiple"
+          maxTagCount="responsive"
+          placeholder="Location"
+          allowClear
+          style={{ width: 140 }}
+          value={filters.location}
+          options={LOCATIONS.map((v) => ({ value: v, label: v }))}
+          onChange={(location) => setFilters((f) => ({ ...f, location }))}
+        />
+        <Select
+          mode="multiple"
+          maxTagCount="responsive"
+          placeholder="Business Unit"
+          allowClear
+          style={{ width: 190 }}
+          value={filters.businessUnit}
+          options={BUSINESS_UNITS.map((v) => ({ value: v, label: v }))}
+          onChange={(businessUnit) => setFilters((f) => ({ ...f, businessUnit }))}
+        />
+        <Select
+          mode="multiple"
+          maxTagCount="responsive"
+          placeholder="Job Family"
+          allowClear
+          style={{ width: 170 }}
+          value={filters.jobFamily}
+          options={JOB_FAMILIES.map((v) => ({ value: v, label: v }))}
+          onChange={(jobFamily) => setFilters((f) => ({ ...f, jobFamily }))}
+        />
+        <Select
+          mode="multiple"
+          maxTagCount="responsive"
+          placeholder="Project"
+          allowClear
+          style={{ width: 170 }}
+          value={filters.project}
+          options={PROJECTS.map((v) => ({ value: v, label: v }))}
+          onChange={(project) => setFilters((f) => ({ ...f, project }))}
+        />
+        <Select
+          mode="multiple"
+          maxTagCount="responsive"
+          placeholder="Line Manager"
+          allowClear
+          showSearch
+          optionFilterProp="label"
+          style={{ width: 200 }}
+          value={filters.lineManager}
+          options={lineManagerOptions}
+          onChange={(lineManager) => setFilters((f) => ({ ...f, lineManager }))}
+        />
         {isAdmin && (
           <Button onClick={selectAllInactive}>Select all Inactive</Button>
         )}
@@ -226,7 +332,7 @@ export default function Employees() {
           rowKey="id"
           size="middle"
           loading={loading}
-          dataSource={rows}
+          dataSource={filteredRows}
           columns={resizableColumns}
           components={{ header: { cell: ResizableTitle } }}
           tableLayout="fixed"

@@ -4,6 +4,7 @@ const cors = require('cors');
 const cron = require('node-cron');
 
 const { checkServiceExpirations, teamsConfigured } = require('./lib/teamsAlert');
+const { entraSyncConfigured, syncEmployeesFromEntra } = require('./lib/entraSync');
 const authRoutes = require('./routes/auth');
 const assetRoutes = require('./routes/assets');
 const employeeRoutes = require('./routes/employees');
@@ -43,6 +44,22 @@ if (teamsConfigured()) {
   // gets silently skipped on any day the machine boots later than that — also
   // run once on startup (per-service dedup makes this safe, never double-alerts).
   checkServiceExpirations().catch((err) => console.error('Startup Teams expiration check failed:', err));
+}
+
+if (entraSyncConfigured()) {
+  cron.schedule('0 2 * * *', () => {
+    syncEmployeesFromEntra()
+      .then((r) => console.log('Entra ID employee sync:', r))
+      .catch((err) => console.error('Entra ID employee sync failed:', err));
+  });
+  console.log('Entra ID employee sync scheduled (daily at 02:00).');
+
+  // Same reasoning as the Teams alert above — also run once on startup so a
+  // machine that was off at 02:00 doesn't go a full day stale. Idempotent
+  // upsert by entra_object_id, so running it twice in a row is harmless.
+  syncEmployeesFromEntra()
+    .then((r) => console.log('Entra ID employee sync (startup):', r))
+    .catch((err) => console.error('Startup Entra ID employee sync failed:', err));
 }
 
 const port = process.env.PORT || 4000;

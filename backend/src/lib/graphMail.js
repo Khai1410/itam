@@ -35,8 +35,18 @@ async function getAppToken() {
   return tokenSet.access_token;
 }
 
+// `to` can be a single address or a comma/semicolon-separated list (e.g. a
+// work account plus a personal email for someone who has left the company).
+function parseRecipients(to) {
+  const raw = Array.isArray(to) ? to : String(to || '').split(/[,;]/);
+  return raw.map((a) => a.trim()).filter(Boolean);
+}
+
 async function sendMail({ to, subject, html }) {
   if (!graphMailConfigured()) throw new Error('Graph mail is not configured');
+
+  const recipients = parseRecipients(to);
+  if (!recipients.length) throw new Error('No recipient address provided');
 
   const token = await getAppToken();
   const res = await fetch(
@@ -48,7 +58,7 @@ async function sendMail({ to, subject, html }) {
         message: {
           subject,
           body: { contentType: 'HTML', content: html },
-          toRecipients: [{ emailAddress: { address: to } }],
+          toRecipients: recipients.map((address) => ({ emailAddress: { address } })),
         },
         saveToSentItems: true,
       }),
@@ -61,4 +71,4 @@ async function sendMail({ to, subject, html }) {
   }
 }
 
-module.exports = { graphMailConfigured, sendMail };
+module.exports = { graphMailConfigured, sendMail, getAppToken };

@@ -16,6 +16,7 @@ const WRITABLE_FIELDS = [
   'returner_name', 'returner_id', 'returner_job_title', 'returner_dept', 'handover_date',
   'handover_staff', 'handover_staff_id', 'handover_staff_job_title', 'handover_staff_dept',
   'employee_name', 'employee_id', 'employee_job_title', 'employee_dept', 'line_manager',
+  'assigned_employee_id',
   'repair_date', 'repair_details', 'note', 'note2', 'form_no',
 ];
 
@@ -27,7 +28,17 @@ function pickWritable(body) {
   return out;
 }
 
-async function logAssignmentChange(assetId, oldName, newName, newAccount, handledBy) {
+// Assets are assigned by picking an employee's name, but matching on that
+// name string alone is fragile — renaming the employee (by hand, or via the
+// Entra ID sync) would silently orphan the assignment. Whenever employee_name
+// is being set, resolve it to the real employee record here so the asset
+// carries a stable assigned_employee_id alongside the display name.
+async function resolveEmployeeByName(name) {
+  if (!name) return null;
+  return db('employees').where({ name }).first();
+}
+
+async function logAssignmentChange(assetId, oldName, newName, newEmployee, handledBy) {
   if (oldName === newName) return;
 
   if (oldName) {
@@ -41,7 +52,8 @@ async function logAssignmentChange(assetId, oldName, newName, newAccount, handle
     await db('asset_assignment_history').insert({
       asset_id: assetId,
       employee_name: newName,
-      employee_account: newAccount || null,
+      employee_account: newEmployee?.account || null,
+      employee_ref_id: newEmployee?.id || null,
       handled_by: handledBy || null,
     });
   }
@@ -144,9 +156,14 @@ router.get('/:id', requireAuth, async (req, res) => {
 
 router.post('/', requireAuth, requireAdmin, async (req, res) => {
   const payload = pickWritable(req.body || {});
+  let newEmployee = null;
+  if ('employee_name' in payload) {
+    newEmployee = await resolveEmployeeByName(payload.employee_name);
+    payload.assigned_employee_id = newEmployee?.id || null;
+  }
   const [asset] = await db('assets').insert(payload).returning('*');
   if (asset.employee_name) {
-    await logAssignmentChange(asset.id, null, asset.employee_name, asset.employee_id, req.user.username);
+    await logAssignmentChange(asset.id, null, asset.employee_name, newEmployee, req.user.username);
   }
   res.status(201).json(asset);
 });
@@ -267,6 +284,12 @@ router.post('/import', requireAuth, requireAdmin, upload.single('file'), async (
         existing = await db('assets').where({ serial_number: record.serial_number }).first();
       }
 
+      let newEmployee = null;
+      if ('employee_name' in record) {
+        newEmployee = await resolveEmployeeByName(record.employee_name);
+        record.assigned_employee_id = newEmployee?.id || null;
+      }
+
       if (existing) {
         const [asset] = await db('assets')
           .where({ id: existing.id })
@@ -277,7 +300,7 @@ router.post('/import', requireAuth, requireAdmin, upload.single('file'), async (
             asset.id,
             existing.employee_name,
             asset.employee_name,
-            asset.employee_id,
+            newEmployee,
             req.user.username
           );
         }
@@ -285,7 +308,7 @@ router.post('/import', requireAuth, requireAdmin, upload.single('file'), async (
       } else {
         const [asset] = await db('assets').insert(record).returning('*');
         if (asset.employee_name) {
-          await logAssignmentChange(asset.id, null, asset.employee_name, asset.employee_id, req.user.username);
+          await logAssignmentChange(asset.id, null, asset.employee_name, newEmployee, req.user.username);
         }
         created++;
       }
@@ -304,6 +327,13 @@ router.put('/:id', requireAuth, requireAdmin, async (req, res) => {
 
   const payload = pickWritable(req.body || {});
   payload.updated_at = db.fn.now();
+
+  let newEmployee = null;
+  if ('employee_name' in payload) {
+    newEmployee = await resolveEmployeeByName(payload.employee_name);
+    payload.assigned_employee_id = newEmployee?.id || null;
+  }
+
   const [asset] = await db('assets').where({ id: req.params.id }).update(payload).returning('*');
 
   if ('employee_name' in payload) {
@@ -311,7 +341,7 @@ router.put('/:id', requireAuth, requireAdmin, async (req, res) => {
       asset.id,
       before.employee_name,
       asset.employee_name,
-      asset.employee_id,
+      newEmployee,
       req.user.username
     );
   }
