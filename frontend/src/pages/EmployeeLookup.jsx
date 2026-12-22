@@ -50,8 +50,13 @@ function escapeHtml(value) {
 }
 
 function firstNameOf(fullName) {
-  const parts = (fullName || '').trim().split(/\s+/);
-  return parts[parts.length - 1] || fullName || '';
+  const name = (fullName || '').trim();
+  const commaIdx = name.indexOf(',');
+  if (commaIdx !== -1) {
+    return name.slice(0, commaIdx).trim() || name;
+  }
+  const parts = name.split(/\s+/);
+  return parts[parts.length - 1] || name;
 }
 
 function buildEmailHtml(employee, assets) {
